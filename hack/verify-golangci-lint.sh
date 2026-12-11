@@ -18,10 +18,10 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-VERSION=v2.10.1
+VERSION=v2.16.0
 URL_BASE=https://raw.githubusercontent.com/golangci/golangci-lint
 URL=$URL_BASE/$VERSION/install.sh
-INSTALL_CHECKSUM=edfa587f31bde70db161d1e5b783e086a1627d7e2f7c91de5f7cca79bcdf8631
+INSTALL_CHECKSUM=1022ddb4d87ed252350ed03fc9677e250a4ae95cc6bcd4658c2a20a8a23d390f
 
 
 if [[ ! -f .golangci.yml ]]; then
@@ -29,18 +29,17 @@ if [[ ! -f .golangci.yml ]]; then
     exit 1
 fi
 
-if ! command -v golangci-lint; then
-    INSTALL_SCRIPT=$(mktemp -d)/install.sh
-    curl -sfL "${URL}" >"${INSTALL_SCRIPT}"
-    if echo "${INSTALL_CHECKSUM} ${INSTALL_SCRIPT}" | sha256sum --check; then
-        chmod 755 "${INSTALL_SCRIPT}"
-        ${INSTALL_SCRIPT} -b /tmp "${VERSION}"
-        export PATH=${PATH}:/tmp
-        pwd
-    else
+if [[ "$(golangci-lint version --short 2>/dev/null)" != "${VERSION#v}" ]]; then
+    INSTALL_DIR=$(mktemp -d)
+    trap 'rm -rf "${INSTALL_DIR}"' EXIT
+    INSTALL_SCRIPT="${INSTALL_DIR}/install.sh"
+    curl -fsSL "${URL}" -o "${INSTALL_SCRIPT}"
+    if ! (cd "${INSTALL_DIR}" && printf '%s  install.sh\n' "${INSTALL_CHECKSUM}" | sha256sum -c -); then
         echo 'ERROR: install script sha256 checksum invalid' >&2
         exit 1
     fi
+    sh "${INSTALL_SCRIPT}" -b "${INSTALL_DIR}" "${VERSION}"
+    export PATH="${INSTALL_DIR}:${PATH}"
 fi
 
 golangci-lint version
