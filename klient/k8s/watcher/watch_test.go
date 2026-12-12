@@ -30,7 +30,12 @@ func TestHandleEventsReturnsWhenWatchIsStopped(t *testing.T) {
 	fw := watch.NewFake()
 	var added []string
 	e := (&EventHandlerFuncs{}).WithAddFunc(func(obj interface{}) {
-		added = append(added, obj.(*corev1.Pod).Name)
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			t.Errorf("expected *corev1.Pod, got %T", obj)
+			return
+		}
+		added = append(added, pod.Name)
 	})
 
 	done := make(chan struct{})

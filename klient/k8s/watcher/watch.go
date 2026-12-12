@@ -74,7 +74,10 @@ func (e *EventHandlerFuncs) Start(ctx context.Context) error {
 	// set watcher object
 	e.watcher = w
 
-	go e.handleEvents(ctx, w.ResultChan())
+	go func() {
+		defer w.Stop()
+		e.handleEvents(ctx, w.ResultChan())
+	}()
 
 	return nil
 }
