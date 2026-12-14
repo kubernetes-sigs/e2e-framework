@@ -14,7 +14,7 @@ linters:
     - gocyclo
     - godox
     - goheader
-    - gomodguard
+    - gomodguard_v2
     - goprintffuncname
     - govet
     - ineffassign
@@ -33,6 +33,8 @@ linters:
     errcheck:
       check-type-assertions: true
       check-blank: true
+    goconst:
+      ignore-tests: true
     gocritic:
       enabled-checks:
         - commentedOutCode
