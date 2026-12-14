@@ -74,14 +74,14 @@ case "$1 $2" in
 esac
 `
 
-func fakeCluster(t *testing.T) (*Cluster, func() string) {
+func fakeCluster(t *testing.T) (cluster *Cluster, readCommands func() string) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("fake executables require a Unix shell")
 	}
 	dir := t.TempDir()
 	for name, script := range map[string]string{"vcluster": fakeVCluster, "docker": fakeDocker} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0700); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -135,8 +135,8 @@ func TestIsolatedLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("kubeconfig permissions: got %o, want 0600", info.Mode().Perm())
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("kubeconfig permissions: got %o, want 0o600", info.Mode().Perm())
 	}
 	if _, err := c.GenerateKubeconfig(); err != nil {
 		t.Fatal(err)

@@ -46,6 +46,11 @@ import (
 // TestedVersion is the CLI and vCluster version used to validate this provider.
 const TestedVersion = "0.38.0"
 
+const (
+	dockerContainer = "container"
+	dockerNetwork   = "network"
+)
+
 // Cluster owns one ephemeral cluster. Methods must not be called concurrently.
 // A random suffix isolates the physical cluster from other runs with the same logical name.
 type Cluster struct {
@@ -187,7 +192,8 @@ func (c *Cluster) Create(ctx context.Context, args ...string) (path string, err 
 			err = c.cleanupFailure(err)
 		}
 	}()
-	command := []string{"create", c.physical, "--connect=false", "--chart-version", c.version}
+	command := make([]string, 0, 5+len(args))
+	command = append(command, "create", c.physical, "--connect=false", "--chart-version", c.version)
 	command = append(command, args...)
 	if _, err = c.cli(ctx, command...); err != nil {
 		return "", err
@@ -218,7 +224,7 @@ func (c *Cluster) generate(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err = os.WriteFile(c.kubeconfig, raw, 0600); err != nil {
+	if err := os.WriteFile(c.kubeconfig, raw, 0o600); err != nil {
 		return "", err
 	}
 	c.rc = rc
@@ -262,7 +268,7 @@ func (c *Cluster) WaitForControlPlane(ctx context.Context, client klient.Client)
 // ownedResources enumerates only names in this instance's random namespace.
 func (c *Cluster) ownedResources(ctx context.Context, kind string) ([]string, error) {
 	args := []string{kind, "ls", "--format", "{{.Name}}"}
-	if kind == "container" {
+	if kind == dockerContainer {
 		args = []string{"ps", "-a", "--format", "{{.Names}}"}
 	}
 	raw, err := c.run(ctx, "docker", args...)
@@ -272,8 +278,8 @@ func (c *Cluster) ownedResources(ctx context.Context, kind string) ([]string, er
 	var names []string
 	for _, n := range strings.Fields(string(raw)) {
 		cp := "vcluster.cp." + c.physical
-		if (kind == "network" && n == "vcluster."+c.physical) ||
-			(kind != "network" && (n == cp ||
+		if (kind == dockerNetwork && n == "vcluster."+c.physical) ||
+			(kind != dockerNetwork && (n == cp ||
 				strings.HasPrefix(n, cp+".") ||
 				strings.HasPrefix(n, "vcluster.node."+c.physical+".") ||
 				strings.HasPrefix(n, "vcluster.lb."+c.physical+"."))) {
@@ -291,14 +297,14 @@ func (c *Cluster) Destroy(ctx context.Context) error {
 	_, cliErr := c.cli(ctx, "delete", c.physical, "--ignore-not-found", "--delete-context=false")
 	// v0.38.0 may return early when the control plane is absent, or warn about
 	// volume/network failures. Enumerate and remove leftovers explicitly.
-	for _, kind := range []string{"container", "volume", "network"} {
+	for _, kind := range []string{dockerContainer, "volume", dockerNetwork} {
 		names, err := c.ownedResources(ctx, kind)
 		if err != nil {
 			return errors.Join(cliErr, err)
 		}
 		for _, n := range names {
 			args := []string{kind, "rm"}
-			if kind == "container" {
+			if kind == dockerContainer {
 				args = append(args, "--force")
 			}
 			args = append(args, n)
@@ -323,14 +329,14 @@ func (c *Cluster) ExportLogs(ctx context.Context, dest string) error {
 	if !c.owned {
 		return errors.New("vind cluster is not owned by this provider")
 	}
-	names, err := c.ownedResources(ctx, "container")
+	names, err := c.ownedResources(ctx, dockerContainer)
 	if err != nil {
 		return err
 	}
 	if len(names) == 0 {
 		return errors.New("no vind containers available for log export")
 	}
-	if err = os.MkdirAll(dest, 0700); err != nil {
+	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
 	for _, n := range names {
@@ -340,7 +346,7 @@ func (c *Cluster) ExportLogs(ctx context.Context, dest string) error {
 		if e != nil {
 			return fmt.Errorf("logs %s: %w: %s", n, e, raw)
 		}
-		if err = os.WriteFile(filepath.Join(dest, n+".log"), raw, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dest, n+".log"), raw, 0o600); err != nil {
 			return err
 		}
 		// The control plane runs under systemd; docker logs alone contains
@@ -350,7 +356,7 @@ func (c *Cluster) ExportLogs(ctx context.Context, dest string) error {
 			if err != nil {
 				return err
 			}
-			if err = os.WriteFile(filepath.Join(dest, n+".journal.log"), raw, 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dest, n+".journal.log"), raw, 0o600); err != nil {
 				return err
 			}
 		}
