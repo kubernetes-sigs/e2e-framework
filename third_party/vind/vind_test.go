@@ -62,7 +62,7 @@ esac
 
 const fakeDocker = `#!/bin/sh
 printf '%s\n' "$@" >> "$VIND_RECORD"
-if [ "$VIND_DOCKER_FAIL" = 1 ]; then
+if [ "$1 $2 $3 $4" = "container rm --force $VIND_DOCKER_FAIL" ]; then
   exit 1
 fi
 case "$1 $2" in
@@ -70,7 +70,11 @@ case "$1 $2" in
 'volume ls') printf '%s\n' "$VIND_VOLUMES" ;;
 'network ls') printf '%s\n' "$VIND_NETWORKS" ;;
 'logs '*) echo diagnostic-log ;;
-'exec '*) echo journal-log ;;
+'exec '*)
+  if [ "$VIND_JOURNAL_FAIL" = 1 ]; then
+    echo 'container is not running' >&2; exit 1
+  fi
+  echo journal-log ;;
 esac
 `
 
@@ -88,6 +92,7 @@ func fakeCluster(t *testing.T) (cluster *Cluster, readCommands func() string) {
 	record := filepath.Join(dir, "record")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("VIND_RECORD", record)
+	t.Setenv("VIND_JOURNAL_FAIL", "")
 	for _, key := range []string{"VIND_FAILURE", "VIND_DOCKER_FAIL", "VIND_CONTAINERS", "VIND_VOLUMES", "VIND_NETWORKS"} {
 		t.Setenv(key, "")
 	}
@@ -188,7 +193,8 @@ func TestDestroyRetryAndLogs(t *testing.T) {
 	loadBalancer := "vcluster.lb." + c.Name() + ".default.http"
 	t.Setenv("VIND_CONTAINERS", controlPlane+"\n"+loadBalancer+"\nvcluster.cp.someone-else")
 	t.Setenv("VIND_VOLUMES", controlPlane+".var\nvcluster.cp.someone-else.var")
-	t.Setenv("VIND_NETWORKS", "vcluster."+c.Name()+"\nvcluster.someone-else")
+	network := "vcluster." + c.Name()
+	t.Setenv("VIND_NETWORKS", network+"\nvcluster.someone-else")
 	dest := t.TempDir()
 	if err := c.ExportLogs(t.Context(), dest); err != nil {
 		t.Fatal(err)
@@ -199,21 +205,46 @@ func TestDestroyRetryAndLogs(t *testing.T) {
 			t.Errorf("%s: expected %q, got %q (%v)", name, want, data, err)
 		}
 	}
-	t.Setenv("VIND_DOCKER_FAIL", "1")
-	if err := c.Destroy(t.Context()); err == nil || !c.owned {
+	physical := c.Name()
+	t.Setenv("VIND_DOCKER_FAIL", controlPlane)
+	if err := c.Destroy(t.Context()); err == nil || !c.owned || c.Name() != physical {
 		t.Fatal("failed cleanup must retain ownership for retry")
-	}
-	t.Setenv("VIND_DOCKER_FAIL", "")
-	if err := c.Destroy(context.Background()); err != nil {
-		t.Fatal(err)
 	}
 	got := commands()
 	if strings.Contains(got, "someone-else") {
 		t.Fatal("touched unrelated cluster resources")
 	}
-	for _, want := range []string{"container\nrm\n--force\n" + controlPlane, "volume\nrm\n" + controlPlane + ".var", "network\nrm\nvcluster." + c.Name()} {
+	for _, want := range []string{"container\nrm\n--force\n" + loadBalancer, "volume\nrm\n" + controlPlane + ".var", "network\nrm\n" + network} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing cleanup command %q", want)
+		}
+	}
+	t.Setenv("VIND_DOCKER_FAIL", "")
+	if err := c.Destroy(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if c.Name() != "" {
+		t.Errorf("name after successful cleanup = %q, want empty", c.Name())
+	}
+}
+
+func TestExportLogsContinuesAfterJournalFailure(t *testing.T) {
+	c, _ := fakeCluster(t)
+	if _, err := c.Create(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	controlPlane := "vcluster.cp." + c.Name()
+	loadBalancer := "vcluster.lb." + c.Name() + ".default.http"
+	t.Setenv("VIND_CONTAINERS", controlPlane+"\n"+loadBalancer)
+	t.Setenv("VIND_JOURNAL_FAIL", "1")
+	dest := t.TempDir()
+	if err := c.ExportLogs(t.Context(), dest); err == nil || !strings.Contains(err.Error(), "container is not running") {
+		t.Fatalf("expected journal failure, got %v", err)
+	}
+	for _, name := range []string{controlPlane, loadBalancer} {
+		data, err := os.ReadFile(filepath.Join(dest, name+".log"))
+		if err != nil || strings.TrimSpace(string(data)) != "diagnostic-log" {
+			t.Errorf("expected container logs for %s, got %q (%v)", name, data, err)
 		}
 	}
 }

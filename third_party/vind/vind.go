@@ -44,7 +44,7 @@ import (
 )
 
 // TestedVersion is the CLI and vCluster version used to validate this provider.
-const TestedVersion = "0.38.0"
+const TestedVersion = "v0.38.0"
 
 const (
 	dockerContainer = "container"
@@ -81,6 +81,10 @@ func WithPath(path string) types.ClusterOpts {
 	}
 }
 
+// WithName sets the logical cluster name. Create requires a name of 1–38
+// characters that starts with a lowercase ASCII letter and contains only
+// lowercase ASCII letters, digits, or hyphens. When using envconf.RandomName,
+// use a prefix that starts with a lowercase letter, as in envconf.RandomName("vind", 16).
 func (c *Cluster) WithName(n string) types.E2EClusterProvider {
 	c.name = n
 	return c
@@ -159,6 +163,10 @@ func (c *Cluster) cli(ctx context.Context, args ...string) ([]byte, error) {
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,37}$`)
 
+// Create provisions the cluster and returns its kubeconfig path.
+// The logical name must meet the requirements documented by [Cluster.WithName].
+// Optional arguments must be separate flag/value pairs, such as
+// "--values", "config.yaml" or "--set", "key=value". No other flags are accepted.
 func (c *Cluster) Create(ctx context.Context, args ...string) (path string, err error) {
 	c.SetDefaults()
 	if c.dir != "" {
@@ -174,6 +182,9 @@ func (c *Cluster) Create(ctx context.Context, args ...string) (path string, err 
 		}
 	}
 	if _, err = exec.LookPath(c.path); err != nil {
+		return "", err
+	}
+	if _, err = exec.LookPath("docker"); err != nil {
 		return "", err
 	}
 	var token [12]byte
@@ -297,10 +308,12 @@ func (c *Cluster) Destroy(ctx context.Context) error {
 	_, cliErr := c.cli(ctx, "delete", c.physical, "--ignore-not-found", "--delete-context=false")
 	// v0.38.0 may return early when the control plane is absent, or warn about
 	// volume/network failures. Enumerate and remove leftovers explicitly.
+	var cleanupErr error
 	for _, kind := range []string{dockerContainer, "volume", dockerNetwork} {
 		names, err := c.ownedResources(ctx, kind)
 		if err != nil {
-			return errors.Join(cliErr, err)
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("list Docker %ss: %w", kind, err))
+			continue
 		}
 		for _, n := range names {
 			args := []string{kind, "rm"}
@@ -309,14 +322,18 @@ func (c *Cluster) Destroy(ctx context.Context) error {
 			}
 			args = append(args, n)
 			if _, err = c.run(ctx, "docker", args...); err != nil {
-				return errors.Join(cliErr, err)
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove Docker %s %q: %w", kind, n, err))
 			}
 		}
+	}
+	if cleanupErr != nil {
+		return errors.Join(cliErr, cleanupErr)
 	}
 	if err := os.RemoveAll(c.dir); err != nil {
 		return err
 	}
 	c.owned = false
+	c.physical = ""
 	c.dir = ""
 	c.kubeconfig = ""
 	c.kubeContext = ""
@@ -324,7 +341,7 @@ func (c *Cluster) Destroy(ctx context.Context) error {
 	return nil
 }
 
-// ExportLogs writes stdout/stderr from every owned container (including LB and workers).
+// ExportLogs attempts to collect logs from every owned container and returns any errors together.
 func (c *Cluster) ExportLogs(ctx context.Context, dest string) error {
 	if !c.owned {
 		return errors.New("vind cluster is not owned by this provider")
@@ -339,27 +356,26 @@ func (c *Cluster) ExportLogs(ctx context.Context, dest string) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
+	var exportErr error
 	for _, n := range names {
 		cmd := exec.CommandContext(ctx, "docker", "logs", n)
 		cmd.WaitDelay = 5 * time.Second
-		raw, e := cmd.CombinedOutput()
-		if e != nil {
-			return fmt.Errorf("logs %s: %w: %s", n, e, raw)
-		}
-		if err := os.WriteFile(filepath.Join(dest, n+".log"), raw, 0o600); err != nil {
-			return err
+		raw, err := cmd.CombinedOutput()
+		if err != nil {
+			exportErr = errors.Join(exportErr, fmt.Errorf("logs %s: %w: %s", n, err, raw))
+		} else if err := os.WriteFile(filepath.Join(dest, n+".log"), raw, 0o600); err != nil {
+			exportErr = errors.Join(exportErr, err)
 		}
 		// The control plane runs under systemd; docker logs alone contains
 		// mostly init output, not Kubernetes diagnostics.
 		if n == "vcluster.cp."+c.physical {
-			raw, err = c.run(ctx, "docker", "exec", n, "journalctl", "--no-pager", "-u", "vcluster", "-u", "kubelet")
+			raw, err := c.run(ctx, "docker", "exec", n, "journalctl", "--no-pager", "-u", "vcluster", "-u", "kubelet")
 			if err != nil {
-				return err
-			}
-			if err := os.WriteFile(filepath.Join(dest, n+".journal.log"), raw, 0o600); err != nil {
-				return err
+				exportErr = errors.Join(exportErr, fmt.Errorf("journal logs %s: %w", n, err))
+			} else if err := os.WriteFile(filepath.Join(dest, n+".journal.log"), raw, 0o600); err != nil {
+				exportErr = errors.Join(exportErr, err)
 			}
 		}
 	}
-	return nil
+	return exportErr
 }
