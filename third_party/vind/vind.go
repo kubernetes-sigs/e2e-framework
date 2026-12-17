@@ -91,6 +91,8 @@ func (c *Cluster) WithName(n string) types.E2EClusterProvider {
 }
 
 // WithVersion selects the vCluster release, not the Kubernetes version.
+// The Docker driver accepts versions with or without a leading "v",
+// such as "v0.38.0" or "0.38.0".
 func (c *Cluster) WithVersion(v string) types.E2EClusterProvider {
 	c.version = v
 	return c
@@ -261,6 +263,10 @@ func (c *Cluster) cleanupFailure(cause error) error {
 	return cause
 }
 
+// WaitForControlPlane waits for the Kubernetes API server to report readiness.
+// It does not wait for schedulable nodes or working cluster DNS.
+// On failure, it attempts to destroy the cluster, so [Cluster.ExportLogs]
+// may not be able to collect logs afterward.
 func (c *Cluster) WaitForControlPlane(ctx context.Context, client klient.Client) error {
 	cl, err := kubernetes.NewForConfig(client.RESTConfig())
 	if err != nil {
