@@ -20,6 +20,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	klog "k8s.io/klog/v2"
@@ -273,6 +274,22 @@ func ParseArgs(args []string) (*EnvFlags, error) {
 		return nil, fmt.Errorf("flags parsing: %w", err)
 	}
 
+	// A flag may have been registered on flag.CommandLine before this call
+	// (for instance, controller-runtime registers "kubeconfig"), in which case
+	// the parsed value is not stored in the local variable. Read it back from
+	// the flag set.
+	feature = lookupString(featureFlag.Name, feature)
+	assess = lookupString(assessFlag.Name, assess)
+	kubeconfig = lookupString(kubecfgFlag.Name, kubeconfig)
+	namespace = lookupString(kubeNSFlag.Name, namespace)
+	skipAssessment = lookupString(skipAssessmentFlag.Name, skipAssessment)
+	skipFeature = lookupString(skipFeatureFlag.Name, skipFeature)
+	kubeContext = lookupString(contextFlag.Name, kubeContext)
+	parallelTests = lookupBool(parallelTestsFlag.Name, parallelTests)
+	dryRun = lookupBool(dryRunFlag.Name, dryRun)
+	failFast = lookupBool(failFastFlag.Name, failFast)
+	disableGracefulTeardown = lookupBool(disableGracefulTeardownFlag.Name, disableGracefulTeardown)
+
 	// Hook into the default test.list of the `go test` and integrate that with the `--dry-run` behavior. Treat them the same way
 	if !dryRun && flag.Lookup("test.list") != nil && flag.Lookup("test.list").Value.String() == "true" {
 		klog.V(2).Info("Enabling dry-run mode as the tests were invoked in list mode")
@@ -298,6 +315,26 @@ func ParseArgs(args []string) (*EnvFlags, error) {
 		disableGracefulTeardown: disableGracefulTeardown,
 		kubeContext:             kubeContext,
 	}, nil
+}
+
+// lookupString returns the parsed value of the named flag from
+// flag.CommandLine, or def if the flag is not defined.
+func lookupString(name, def string) string {
+	if f := flag.Lookup(name); f != nil {
+		return f.Value.String()
+	}
+	return def
+}
+
+// lookupBool returns the parsed value of the named boolean flag from
+// flag.CommandLine, or def if the flag is not defined or is not a boolean.
+func lookupBool(name string, def bool) bool {
+	if f := flag.Lookup(name); f != nil {
+		if v, err := strconv.ParseBool(f.Value.String()); err == nil {
+			return v
+		}
+	}
+	return def
 }
 
 type LabelsMap map[string][]string
