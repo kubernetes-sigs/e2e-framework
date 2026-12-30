@@ -175,3 +175,28 @@ func TestLabelsMap_Contains(t *testing.T) {
 		})
 	}
 }
+
+// TestParseFlagsPreRegistered checks that values are still returned for flags
+// that were registered on flag.CommandLine before ParseArgs was called, as
+// sigs.k8s.io/controller-runtime/pkg/client/config does for "kubeconfig".
+func TestParseFlagsPreRegistered(t *testing.T) {
+	flag.CommandLine = &flag.FlagSet{}
+	flag.String(flagKubecofigName, "", "kubeconfig registered by another package")
+	flag.String(flagNamespaceName, "", "namespace registered by another package")
+	flag.Bool(flagDryRunName, false, "dry-run registered by another package")
+
+	testFlags, err := ParseArgs([]string{"--kubeconfig", "/tmp/kubeconfig", "--namespace", "e2e", "--dry-run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if testFlags.Kubeconfig() != "/tmp/kubeconfig" {
+		t.Errorf("unmatched kubeconfig: %q", testFlags.Kubeconfig())
+	}
+	if testFlags.Namespace() != "e2e" {
+		t.Errorf("unmatched namespace: %q", testFlags.Namespace())
+	}
+	if !testFlags.DryRun() {
+		t.Errorf("unmatched flag parsed. Expected dryRun to be true.")
+	}
+}
